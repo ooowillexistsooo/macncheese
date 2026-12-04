@@ -22,6 +22,17 @@ export interface Reminder {
   sent: boolean;
 }
 
+/** A durable fact the bot keeps about someone, so it isn't amnesiac between DMs. */
+export interface Memory {
+  id: number;
+  userId: string;
+  text: string;
+  createdAt: number;
+}
+
+/** How many facts go into the prompt. The rest stay in storage. */
+export const MEMORY_LIMIT = 30;
+
 /**
  * Everything the bot needs to remember. Both the D1 store (production) and the
  * in-memory store (tests) implement this, so commands and the agent never know
@@ -47,7 +58,15 @@ export interface Store {
   dueReminders(now: number): Promise<Reminder[]>;
   markReminderSent(id: number): Promise<void>;
 
-  snapshot(userId: string): Promise<{ todos: string[]; notes: string[] }>;
+  /** Saves a fact, returning the existing one if it is already known word for word. */
+  addMemory(userId: string, text: string): Promise<Memory>;
+  /** Newest first, so the freshest facts survive the prompt budget. */
+  listMemories(userId: string, limit?: number): Promise<Memory[]>;
+  /** `index` is 1-based over `listMemories`, the way the user sees them. */
+  forgetMemory(userId: string, index: number): Promise<Memory | null>;
+  clearMemories(userId: string): Promise<number>;
+
+  snapshot(userId: string): Promise<{ todos: string[]; notes: string[]; memories: string[] }>;
 }
 
 /** In-memory implementation for tests and local experiments. */
@@ -55,6 +74,7 @@ export class MemoryStore implements Store {
   private todos: Todo[] = [];
   private notes: Note[] = [];
   private reminders: Reminder[] = [];
+  private memories: Memory[] = [];
   private prefs = new Map<string, string>();
   private seq = 1;
 
@@ -123,10 +143,42 @@ export class MemoryStore implements Store {
     if (reminder) reminder.sent = true;
   }
 
-  async snapshot(userId: string): Promise<{ todos: string[]; notes: string[] }> {
+  async snapshot(userId: string): Promise<{ todos: string[]; notes: string[]; memories: string[] }> {
     return {
       todos: (await this.listTodos(userId)).map((todo) => todo.text),
       notes: (await this.listNotes(userId)).slice(-20).map((note) => note.text),
+      memories: (await this.listMemories(userId, MEMORY_LIMIT)).map((memory) => memory.text),
     };
+  }
+
+  async addMemory(userId: string, text: string): Promise<Memory> {
+    const existing = this.memories.find(
+      (memory) => memory.userId === userId && memory.text.toLowerCase() === text.toLowerCase(),
+    );
+    if (existing) return existing;
+    const memory: Memory = { id: this.seq++, userId, text, createdAt: Date.now() };
+    this.memories.push(memory);
+    return memory;
+  }
+
+  async listMemories(userId: string, limit = MEMORY_LIMIT): Promise<Memory[]> {
+    return this.memories
+      .filter((memory) => memory.userId === userId)
+      .slice(-limit)
+      .reverse();
+  }
+
+  async forgetMemory(userId: string, index: number): Promise<Memory | null> {
+    const visible = await this.listMemories(userId);
+    const target = visible[index - 1];
+    if (!target) return null;
+    this.memories = this.memories.filter((memory) => memory.id !== target.id);
+    return target;
+  }
+
+  async clearMemories(userId: string): Promise<number> {
+    const mine = this.memories.filter((memory) => memory.userId === userId);
+    this.memories = this.memories.filter((memory) => memory.userId !== userId);
+    return mine.length;
   }
 }

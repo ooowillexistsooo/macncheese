@@ -23,6 +23,8 @@ put oat milk on my list
 what is on my list?
 note that the spare key is with sam
 what did i note about the key?
+remember my essay is due friday
+what do you remember about me?
 timezone Europe/Berlin
 ```
 
@@ -32,6 +34,7 @@ The command grammar still works when the model is unavailable, so the bot never 
 todo buy oat milk     todos     done 2     clear todos
 note ...              notes
 remind me in 20m to stretch    reminders
+remember <thing>               memories      forget 2      clear memories
 timezone Europe/Berlin         help
 ```
 
@@ -59,6 +62,8 @@ Now load the schema into the database wrangler just made:
 ```bash
 npx wrangler d1 execute macncheese --remote --file=./schema.sql
 ```
+
+`if not exists` everywhere, so it is safe to re-run. If you deployed an earlier version of this bot, run it again: the `memories` table is new.
 
 ### 3. Set the secrets
 
@@ -109,16 +114,18 @@ Every push to the branch redeploys, so editing files on github.com from a phone 
 | `src/parser.ts` | command + time grammar (`in 20m`, `tomorrow at 9am`, ISO) |
 | `src/store.ts` | `Store` interface + `MemoryStore` for tests |
 | `src/d1.ts` | `D1Store`, the SQL behind it |
-| `schema.sql` | D1 tables and indexes |
+| `schema.sql` | D1 tables and indexes (todos, notes, reminders, prefs, memories) |
 | `src/reminders.ts` | posts reminders that are due |
 
-The agent's tools are all bound to the Slack user who wrote the message: `add_todo`, `list_todos`, `complete_todo`, `clear_todos`, `add_note`, `list_notes`, `set_reminder`, `list_reminders`, `set_timezone`, `get_time`. It sees the current local time and a snapshot of your list in its system prompt, so "push that to tomorrow" works without you re-explaining.
+The agent's tools are all bound to the Slack user who wrote the message: `add_todo`, `list_todos`, `complete_todo`, `clear_todos`, `add_note`, `list_notes`, `set_reminder`, `list_reminders`, `set_timezone`, `get_time`, `remember`, `list_memories`, `forget_memory`. It sees the current local time and a snapshot of your list in its system prompt, so "push that to tomorrow" works without you re-explaining.
 
 **Events.** Slack POSTs to `/slack/events`. Every request is checked against `X-Slack-Signature`, acked with a 200 inside Slack's 3 second window, and the real work runs after the ack via `ctx.waitUntil`. When the model will answer, the bot posts `on it…` first and edits that message into the reply, so a slow round trip never looks like silence.
 
 **Reminders.** A cron trigger (`* * * * *` in `wrangler.jsonc`) runs `deliverDueReminders` once a minute: every unsent reminder whose time has passed gets posted back to the channel it came from, then marked sent. Cloudflare's smallest cron interval is one minute, so reminders land within about 60 seconds. Times are stored in UTC and shown in the user's timezone, taken from their Slack profile on first contact.
 
-**Storage.** One D1 database, four tables: `todos`, `notes`, `reminders`, `prefs`. Reads see their own writes, so `todo x` followed by `todos` is always consistent.
+**Memory.** The bot is not amnesiac between conversations. When you tell it something durable (a preference, a person, a deadline, an ongoing project) it calls `remember` and stores one short sentence in the `memories` table. The newest 30 facts ride along in the system prompt on every message, so it opens with context instead of asking again. `memories` lists them, `forget 2` drops one, `clear memories` wipes them. Facts are per user id and nothing is shared across people.
+
+**Storage.** One D1 database, five tables: `todos`, `notes`, `reminders`, `prefs`, `memories`. Reads see their own writes, so `todo x` followed by `todos` is always consistent.
 
 ## Local development
 
@@ -133,7 +140,7 @@ To point real Slack traffic at your laptop, tunnel it (`cloudflared tunnel --url
 Checks:
 
 ```bash
-npm test          # vitest, 42 tests
+npm test          # vitest, 49 tests
 npm run typecheck # tsc on src and test
 npm run build     # wrangler deploy --dry-run
 ```

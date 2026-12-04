@@ -35,3 +35,13 @@ create table if not exists prefs (
   user_id text primary key,
   tz text not null
 );
+
+-- Durable facts the bot keeps about a user: preferences, people, deadlines.
+create table if not exists memories (
+  id integer primary key autoincrement,
+  user_id text not null,
+  text text not null,
+  created_at integer not null
+);
+
+create index if not exists memories_by_user on memories (user_id, id);

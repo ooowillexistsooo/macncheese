@@ -1,4 +1,5 @@
-import type { Note, Reminder, Store, Todo } from './store';
+import { MEMORY_LIMIT } from './store';
+import type { Memory, Note, Reminder, Store, Todo } from './store';
 
 /** The slice of the D1 API this store needs. Keeps the package dependency-free. */
 export interface D1Statement {
@@ -27,6 +28,13 @@ interface NoteRow {
   created_at: number;
 }
 
+interface MemoryRow {
+  id: number;
+  user_id: string;
+  text: string;
+  created_at: number;
+}
+
 interface ReminderRow {
   id: number;
   user_id: string;
@@ -45,6 +53,13 @@ const toTodo = (row: TodoRow): Todo => ({
 });
 
 const toNote = (row: NoteRow): Note => ({
+  id: row.id,
+  userId: row.user_id,
+  text: row.text,
+  createdAt: row.created_at,
+});
+
+const toMemory = (row: MemoryRow): Memory => ({
   id: row.id,
   userId: row.user_id,
   text: row.text,
@@ -162,10 +177,52 @@ export class D1Store implements Store {
     await this.db.prepare('update reminders set sent = 1 where id = ?').bind(id).run();
   }
 
-  async snapshot(userId: string): Promise<{ todos: string[]; notes: string[] }> {
+  async snapshot(userId: string): Promise<{ todos: string[]; notes: string[]; memories: string[] }> {
     return {
       todos: (await this.listTodos(userId)).map((todo) => todo.text),
       notes: (await this.listNotes(userId)).slice(-20).map((note) => note.text),
+      memories: (await this.listMemories(userId, MEMORY_LIMIT)).map((memory) => memory.text),
     };
+  }
+
+  async addMemory(userId: string, text: string): Promise<Memory> {
+    const existing = await this.db
+      .prepare('select * from memories where user_id = ? and lower(text) = lower(?) limit 1')
+      .bind(userId, text)
+      .first<MemoryRow>();
+    if (existing) return toMemory(existing);
+
+    const createdAt = Date.now();
+    const { results } = await this.db
+      .prepare('insert into memories (user_id, text, created_at) values (?, ?, ?) returning *')
+      .bind(userId, text, createdAt)
+      .all<MemoryRow>();
+    const row = results?.[0];
+    return row ? toMemory(row) : { id: 0, userId, text, createdAt };
+  }
+
+  async listMemories(userId: string, limit = MEMORY_LIMIT): Promise<Memory[]> {
+    const { results } = await this.db
+      .prepare('select * from memories where user_id = ? order by id desc limit ?')
+      .bind(userId, limit)
+      .all<MemoryRow>();
+    return (results ?? []).map(toMemory);
+  }
+
+  async forgetMemory(userId: string, index: number): Promise<Memory | null> {
+    const visible = await this.listMemories(userId);
+    const target = visible[index - 1];
+    if (!target) return null;
+    await this.db.prepare('delete from memories where id = ?').bind(target.id).run();
+    return target;
+  }
+
+  async clearMemories(userId: string): Promise<number> {
+    const row = await this.db
+      .prepare('select count(*) as n from memories where user_id = ?')
+      .bind(userId)
+      .first<{ n: number }>();
+    await this.db.prepare('delete from memories where user_id = ?').bind(userId).run();
+    return row?.n ?? 0;
   }
 }

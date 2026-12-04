@@ -1,4 +1,5 @@
 import { parseWhen } from './parser';
+import { MEMORY_LIMIT } from './store';
 import type { Store } from './store';
 import { formatInZone, isValidTimezone } from './time';
 
@@ -161,6 +162,47 @@ const TOOLS = [
       parameters: { type: 'object', properties: {} },
     },
   },
+  {
+    type: 'function',
+    function: {
+      name: 'remember',
+      description:
+        'Save one durable fact about the user so you still know it weeks later. Use for preferences, people, deadlines, how they like to be reminded, ongoing projects. Not for small talk, and not for things already stored as a todo or note.',
+      parameters: {
+        type: 'object',
+        properties: {
+          text: {
+            type: 'string',
+            description: 'One short sentence, in the third person, e.g. "prefers reminders in the morning".',
+          },
+        },
+        required: ['text'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'list_memories',
+      description: 'List the durable facts you remember about this user, newest first.',
+      parameters: {
+        type: 'object',
+        properties: { limit: { type: 'number', description: 'How many, default 30.' } },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'forget_memory',
+      description: 'Delete one remembered fact by its number from list_memories.',
+      parameters: {
+        type: 'object',
+        properties: { number: { type: 'number', description: 'The number shown by list_memories.' } },
+        required: ['number'],
+      },
+    },
+  },
 ] as const;
 
 function json(value: unknown): string {
@@ -249,6 +291,31 @@ async function executeTool(
       return json({ ok: true, reminders });
     }
 
+    case 'remember': {
+      const text = textArg(args, 'text');
+      if (!text) return json({ ok: false, error: 'text is required' });
+      const memory = await store.addMemory(userId, text);
+      return json({ ok: true, remembered: memory.text, total: (await store.listMemories(userId, 100)).length });
+    }
+
+    case 'list_memories': {
+      const limit = Number(args.limit);
+      const count = Number.isFinite(limit) && limit > 0 ? Math.min(limit, 100) : MEMORY_LIMIT;
+      const memories = (await store.listMemories(userId, count)).map((memory, i) => ({
+        number: i + 1,
+        text: memory.text,
+      }));
+      return json({ ok: true, memories });
+    }
+
+    case 'forget_memory': {
+      const number = Number(args.number);
+      if (!Number.isFinite(number)) return json({ ok: false, error: 'number is required' });
+      const memory = await store.forgetMemory(userId, number);
+      if (!memory) return json({ ok: false, error: `no memory at number ${number}` });
+      return json({ ok: true, forgot: memory.text });
+    }
+
     case 'set_timezone': {
       const zone = textArg(args, 'timezone');
       if (!isValidTimezone(zone)) return json({ ok: false, error: 'not a valid IANA timezone' });
@@ -274,6 +341,7 @@ async function systemPrompt(input: AgentInput, nowMs: number): Promise<string> {
   const reminders = await input.store.listReminders(input.userId);
   const context: string[] = [];
 
+  if (snapshot.memories.length) context.push(`Remembered about them: ${snapshot.memories.join(' | ')}`);
   if (snapshot.todos.length) context.push(`Open todos: ${snapshot.todos.join(' | ')}`);
   if (snapshot.notes.length) context.push(`Recent notes: ${snapshot.notes.slice(-15).join(' | ')}`);
   if (reminders.length) {
@@ -288,12 +356,14 @@ async function systemPrompt(input: AgentInput, nowMs: number): Promise<string> {
     'You are macncheese, a personal assistant in a Slack DM.',
     'Be terse, warm and concrete. Reply in the language the user wrote in. Keep replies under 120 words, with Slack mrkdwn and no markdown headings or tables.',
     '',
-    'You have tools for their todos, notes, reminders and timezone.',
+    'You have tools for their todos, notes, reminders, timezone, and a long-term memory about them.',
     '- Anything about their list, notes or reminders: call the read tool first. Never invent items.',
     '- Adding, completing or clearing: call the write tool, then confirm in one line.',
     '- Time phrases: resolve them against the current time below, then pass the phrase through to set_reminder (it understands "in 20m", "at 5pm", "tomorrow at 9am" and ISO stamps).',
     '- If a time is ambiguous or in the past, ask one short question instead of guessing.',
     '- Never say you did something unless you called the tool.',
+    '- When they mention something worth knowing weeks from now (a preference, a person, a deadline, an ongoing project), call remember with one short third-person sentence. Skip small talk and anything already sitting in a todo or note.',
+    '- If they ask what you remember, call list_memories. If they say to forget something, call forget_memory.',
     '- If the message is just conversation, answer it normally.',
     '',
     `Timezone: ${input.timezone}. Current local time: ${formatInZone(nowMs, input.timezone)}.`,

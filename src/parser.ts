@@ -10,6 +10,10 @@ export type Parsed =
   | { kind: 'note.list' }
   | { kind: 'remind.add'; text: string; dueAt: number }
   | { kind: 'remind.list' }
+  | { kind: 'memory.add'; text: string }
+  | { kind: 'memory.list' }
+  | { kind: 'memory.forget'; index: number }
+  | { kind: 'memory.clear' }
   | { kind: 'timezone'; zone: string }
   | { kind: 'chat'; text: string };
 
@@ -147,6 +151,15 @@ export function parseMessage(raw: string, nowMs: number, tz: string): Parsed {
     if (resolved) return { kind: 'remind.add', text: resolved.text, dueAt: resolved.dueAt };
     return { kind: 'chat', text };
   }
+
+  if (/^(memories|memory|what do you remember\??)$/i.test(text)) return { kind: 'memory.list' };
+  if (/^(clear memories|forget everything|forget all)$/i.test(text)) return { kind: 'memory.clear' };
+
+  const forget = /^(?:forget|forget memory)\s+(\d+)$/i.exec(text);
+  if (forget) return { kind: 'memory.forget', index: Number(forget[1]) };
+
+  const remember = /^remember(?:\s+that)?\s+(.+)$/i.exec(text);
+  if (remember) return { kind: 'memory.add', text: remember[1].trim() };
 
   const timezone = /^(?:timezone|tz)\s+(\S+)$/i.exec(text);
   if (timezone) return { kind: 'timezone', zone: timezone[1] };
