@@ -67,6 +67,41 @@ describe('runAgent', () => {
     expect(toolMessage?.content).toContain('"ok":true');
   });
 
+  it('remembers a durable fact through the remember tool', async () => {
+    const calls: Call[] = [];
+    const fetchImpl = (async (_url: string, init?: RequestInit) => {
+      calls.push(JSON.parse(String(init?.body)) as Call);
+      return calls.length === 1
+        ? toolCall('remember', { text: 'prefers morning reminders' })
+        : textReply('noted, mornings it is.');
+    }) as unknown as typeof fetch;
+
+    const reply = await runAgent(
+      { ...base, text: 'i like being reminded in the morning', store, ai: AI },
+      { now: NOW, fetchImpl },
+    );
+
+    expect(reply).toBe('noted, mornings it is.');
+    expect((await store.listMemories('U1')).map((m) => m.text)).toEqual(['prefers morning reminders']);
+    const toolMessage = calls[1].messages.find((m) => m.role === 'tool');
+    expect(toolMessage?.content).toContain('prefers morning reminders');
+  });
+
+  it('puts known memories in the system prompt', async () => {
+    await store.addMemory('U1', 'essay is for history class');
+    const calls: Call[] = [];
+    const fetchImpl = (async (_url: string, init?: RequestInit) => {
+      calls.push(JSON.parse(String(init?.body)) as Call);
+      return textReply('history class, right.');
+    }) as unknown as typeof fetch;
+
+    await runAgent({ ...base, text: 'when is my essay due?', store, ai: AI }, { now: NOW, fetchImpl });
+
+    const system = calls[0].messages.find((m) => m.role === 'system');
+    expect(system?.content).toContain('essay is for history class');
+    expect(system?.content).toContain('Remembered about them');
+  });
+
   it('resolves reminder times relative to now', async () => {
     const fetchImpl = (async (_url: string, init?: RequestInit) => {
       const body = JSON.parse(String(init?.body)) as Call;

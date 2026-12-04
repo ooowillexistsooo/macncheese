@@ -128,6 +128,17 @@ describe('worker', () => {
     expect(await new D1Store(db).getTimezone('U1')).toBe('America/New_York');
   });
 
+  it('keeps a memory across two DMs', async () => {
+    await deliver(signedRequest(dm('remember my essay is due friday')));
+    calls = [];
+    await deliver(signedRequest(dm('memories')));
+
+    const posted = calls.filter((c) => c.method === 'chat.postMessage');
+    expect(posted).toHaveLength(1);
+    expect(String(posted[0].body.text)).toContain('my essay is due friday');
+    expect((await new D1Store(db).listMemories('U1')).map((m) => m.text)).toEqual(['my essay is due friday']);
+  });
+
   it('replies inside the thread when mentioned in a channel', async () => {
     await deliver(
       signedRequest({

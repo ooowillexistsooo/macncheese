@@ -35,6 +35,21 @@ describe('handleMessage', () => {
     expect(await store.listReminders('U1')).toHaveLength(1);
   });
 
+  it('remembers, lists and forgets facts', async () => {
+    await handleMessage({ ...base, text: 'remember my essay is due friday', store });
+    await handleMessage({ ...base, text: 'remember i like oat milk', store });
+
+    const listed = await handleMessage({ ...base, text: 'memories', store });
+    expect(listed).toContain('my essay is due friday');
+    expect(listed).toContain('i like oat milk');
+
+    expect(await handleMessage({ ...base, text: 'forget 1', store })).toContain('i like oat milk');
+    expect(await handleMessage({ ...base, text: 'memories', store })).not.toContain('i like oat milk');
+
+    await handleMessage({ ...base, text: 'clear memories', store });
+    expect(await store.listMemories('U1')).toEqual([]);
+  });
+
   it('rejects a bad timezone', async () => {
     expect(await handleMessage({ ...base, text: 'timezone Mars/Olympus', store })).toContain('not a timezone');
     expect(await handleMessage({ ...base, text: 'timezone Europe/Berlin', store })).toContain('Europe/Berlin');

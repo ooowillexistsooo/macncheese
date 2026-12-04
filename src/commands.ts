@@ -12,11 +12,13 @@ export const HELP = [
   '`remind me tomorrow at 9am to submit the form`',
   '`put oat milk on my list` · `what is on my list?`',
   '`note that the spare key is with sam`',
+  '`what do you remember about me?`',
   '',
   'commands still work when the model is asleep:',
   '`todo buy oat milk` · `todos` · `done 2` · `clear todos`',
   '`note ...` · `notes`',
   '`remind me in 20m to stretch` · `reminders`',
+  '`remember my essay is due friday` · `memories` · `forget 2`',
   '`timezone Europe/Berlin` · `help`',
 ].join('\n');
 
@@ -42,6 +44,13 @@ async function reminderList(store: Store, userId: string, timezone: string): Pro
   if (!reminders.length) return 'nothing queued. `remind me in 20m to <thing>` sets one.';
   const lines = reminders.map((r, i) => `${i + 1}. ${r.text} — ${formatInZone(r.dueAt, timezone)}`);
   return ['*reminders*', ...lines].join('\n');
+}
+
+async function memoryList(store: Store, userId: string): Promise<string> {
+  const memories = await store.listMemories(userId);
+  if (!memories.length) return "i don't know anything about you yet. `remember <thing>` tells me.";
+  const lines = memories.map((memory, i) => `${i + 1}. ${memory.text}`);
+  return ['*memories* (newest first)', ...lines, '', '`forget <number>` drops one'].join('\n');
 }
 
 /** Deterministic path: used when there is no hc ai key, or its very first call fails. */
@@ -87,6 +96,25 @@ async function handleParsed(parsed: Parsed, input: HandleInput): Promise<string>
 
     case 'remind.list':
       return reminderList(store, userId, timezone);
+
+    case 'memory.add': {
+      const memory = await store.addMemory(userId, parsed.text);
+      return `remembered: *${memory.text}*`;
+    }
+
+    case 'memory.list':
+      return memoryList(store, userId);
+
+    case 'memory.forget': {
+      const memory = await store.forgetMemory(userId, parsed.index);
+      if (!memory) return `no memory #${parsed.index}. \`memories\` shows them.`;
+      return `forgot: ~${memory.text}~`;
+    }
+
+    case 'memory.clear': {
+      const cleared = await store.clearMemories(userId);
+      return cleared ? `forgot ${cleared} thing${cleared === 1 ? '' : 's'}.` : 'nothing to forget.';
+    }
 
     case 'timezone': {
       if (!isValidTimezone(parsed.zone)) return "that's not a timezone i recognize. try an IANA name like `America/New_York`.";
