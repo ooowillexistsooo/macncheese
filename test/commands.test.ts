@@ -1,18 +1,16 @@
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import { handleMessage } from '../src/commands';
-import { Store } from '../src/store';
+import { MemoryStore } from '../src/store';
+import type { Store } from '../src/store';
 
 let store: Store;
 const base = { userId: 'U1', channelId: 'D1', timezone: 'UTC' };
 
-beforeAll(() => {
-  store = new Store(mkdtempSync(join(tmpdir(), 'macncheese-cmd-')));
-  delete process.env.HCAI_API_KEY;
+beforeEach(() => {
+  store = new MemoryStore();
 });
 
+// No `ai` config, so the agent returns null and the command grammar runs.
 describe('handleMessage', () => {
   it('adds, lists and completes todos', async () => {
     expect(await handleMessage({ ...base, text: 'todo ship the bot', store })).toContain('ship the bot');
@@ -34,11 +32,11 @@ describe('handleMessage', () => {
     const reply = await handleMessage({ ...base, text: 'remind me in 20m to stretch', store });
     expect(reply).toContain('stretch');
     expect(reply).toContain('(UTC)');
-    expect(store.listReminders('U1')).toHaveLength(1);
+    expect(await store.listReminders('U1')).toHaveLength(1);
   });
 
   it('rejects a bad timezone', async () => {
-    expect(await handleMessage({ ...base, text: 'timezone Mars/Olympus', store })).toContain("not a timezone");
+    expect(await handleMessage({ ...base, text: 'timezone Mars/Olympus', store })).toContain('not a timezone');
     expect(await handleMessage({ ...base, text: 'timezone Europe/Berlin', store })).toContain('Europe/Berlin');
   });
 

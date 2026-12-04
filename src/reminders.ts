@@ -1,35 +1,33 @@
-import type { WebClient } from '@slack/web-api';
 import type { Store } from './store';
 
+/** Posts one message. Returns false when Slack refused it. */
+export type ReminderPoster = (channelId: string, text: string) => Promise<boolean>;
+
 /**
- * Poll for due reminders and post them to the channel they were set in.
- * Returns a stop function.
+ * Send every reminder that is due and mark the delivered ones. Called from the
+ * Worker's `scheduled` handler, so it runs once a minute instead of every 30s.
  */
-export function startReminderLoop(store: Store, client: WebClient, intervalMs = 30_000): () => void {
-  let busy = false;
+export async function deliverDueReminders(
+  store: Store,
+  post: ReminderPoster,
+  now = Date.now(),
+): Promise<number> {
+  const due = await store.dueReminders(now);
+  let delivered = 0;
 
-  const tick = async (): Promise<void> => {
-    if (busy) return;
-    busy = true;
+  for (const reminder of due) {
     try {
-      for (const reminder of store.dueReminders(Date.now())) {
-        try {
-          await client.chat.postMessage({
-            channel: reminder.channelId,
-            text: `:alarm_clock: reminder: *${reminder.text}*`,
-          });
-          store.markReminderSent(reminder.id);
-        } catch (err) {
-          console.error(`[reminders] could not deliver ${reminder.id}:`, err);
-        }
+      const ok = await post(reminder.channelId, `:alarm_clock: reminder: *${reminder.text}*`);
+      if (!ok) {
+        console.warn(`[reminders] slack refused reminder ${reminder.id}, retrying next tick`);
+        continue;
       }
-    } finally {
-      busy = false;
+      await store.markReminderSent(reminder.id);
+      delivered += 1;
+    } catch (err) {
+      console.error(`[reminders] reminder ${reminder.id} failed`, err);
     }
-  };
+  }
 
-  void tick();
-  const timer = setInterval(() => void tick(), intervalMs);
-  timer.unref();
-  return () => clearInterval(timer);
+  return delivered;
 }
