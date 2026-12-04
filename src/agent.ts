@@ -2,12 +2,20 @@ import { parseWhen } from './parser';
 import type { Store } from './store';
 import { formatInZone, isValidTimezone } from './time';
 
+export interface AgentConfig {
+  apiKey?: string;
+  model?: string;
+  baseUrl?: string;
+}
+
 export interface AgentInput {
   text: string;
   userId: string;
   channelId: string;
   timezone: string;
   store: Store;
+  /** Injected by the runtime (Worker env vars, or tests). */
+  ai?: AgentConfig;
 }
 
 export interface AgentOptions {
@@ -36,6 +44,8 @@ interface Completion {
 }
 
 const MAX_ROUNDS = 6;
+export const DEFAULT_BASE_URL = 'https://ai.hackclub.com/proxy/v1';
+export const DEFAULT_MODEL = 'qwen/qwen3-32b';
 const PARTIAL_REPLY =
   'i did the work, but hc ai dropped the reply. `todos` and `reminders` show where it landed.';
 
@@ -162,7 +172,12 @@ function textArg(args: Record<string, unknown>, key: string): string {
   return typeof value === 'string' ? value.trim() : '';
 }
 
-function executeTool(name: string, rawArgs: string, input: AgentInput, nowMs: number): string {
+async function executeTool(
+  name: string,
+  rawArgs: string,
+  input: AgentInput,
+  nowMs: number,
+): Promise<string> {
   let args: Record<string, unknown> = {};
   try {
     args = rawArgs ? (JSON.parse(rawArgs) as Record<string, unknown>) : {};
@@ -176,37 +191,37 @@ function executeTool(name: string, rawArgs: string, input: AgentInput, nowMs: nu
     case 'add_todo': {
       const text = textArg(args, 'text');
       if (!text) return json({ ok: false, error: 'text is required' });
-      store.addTodo(userId, text);
-      return json({ ok: true, openTodos: store.listTodos(userId).length });
+      await store.addTodo(userId, text);
+      return json({ ok: true, openTodos: (await store.listTodos(userId)).length });
     }
 
     case 'list_todos': {
-      const todos = store.listTodos(userId).map((todo, i) => ({ number: i + 1, text: todo.text }));
+      const todos = (await store.listTodos(userId)).map((todo, i) => ({ number: i + 1, text: todo.text }));
       return json({ ok: true, todos });
     }
 
     case 'complete_todo': {
       const number = Number(args.number);
       if (!Number.isFinite(number)) return json({ ok: false, error: 'number is required' });
-      const todo = store.completeTodo(userId, number);
+      const todo = await store.completeTodo(userId, number);
       if (!todo) return json({ ok: false, error: `no open todo at number ${number}` });
-      return json({ ok: true, completed: todo.text, openTodos: store.listTodos(userId).length });
+      return json({ ok: true, completed: todo.text, openTodos: (await store.listTodos(userId)).length });
     }
 
     case 'clear_todos':
-      return json({ ok: true, cleared: store.clearTodos(userId) });
+      return json({ ok: true, cleared: await store.clearTodos(userId) });
 
     case 'add_note': {
       const text = textArg(args, 'text');
       if (!text) return json({ ok: false, error: 'text is required' });
-      store.addNote(userId, text);
-      return json({ ok: true, notes: store.listNotes(userId).length });
+      await store.addNote(userId, text);
+      return json({ ok: true, notes: (await store.listNotes(userId)).length });
     }
 
     case 'list_notes': {
       const limit = Number(args.limit);
       const count = Number.isFinite(limit) && limit > 0 ? Math.min(limit, 50) : 20;
-      const notes = store.listNotes(userId).slice(-count).map((note) => note.text);
+      const notes = (await store.listNotes(userId)).slice(-count).map((note) => note.text);
       return json({ ok: true, notes });
     }
 
@@ -222,12 +237,12 @@ function executeTool(name: string, rawArgs: string, input: AgentInput, nowMs: nu
         });
       }
       if (dueAt <= nowMs) return json({ ok: false, error: 'that time is already in the past' });
-      store.addReminder(userId, channelId, text, dueAt);
+      await store.addReminder(userId, channelId, text, dueAt);
       return json({ ok: true, dueAt: new Date(dueAt).toISOString(), local: formatInZone(dueAt, timezone) });
     }
 
     case 'list_reminders': {
-      const reminders = store.listReminders(userId).map((reminder) => ({
+      const reminders = (await store.listReminders(userId)).map((reminder) => ({
         text: reminder.text,
         local: formatInZone(reminder.dueAt, timezone),
       }));
@@ -237,7 +252,7 @@ function executeTool(name: string, rawArgs: string, input: AgentInput, nowMs: nu
     case 'set_timezone': {
       const zone = textArg(args, 'timezone');
       if (!isValidTimezone(zone)) return json({ ok: false, error: 'not a valid IANA timezone' });
-      store.setTimezone(userId, zone);
+      await store.setTimezone(userId, zone);
       return json({ ok: true, timezone: zone });
     }
 
@@ -254,9 +269,9 @@ function executeTool(name: string, rawArgs: string, input: AgentInput, nowMs: nu
   }
 }
 
-function systemPrompt(input: AgentInput, nowMs: number): string {
-  const snapshot = input.store.snapshot(input.userId);
-  const reminders = input.store.listReminders(input.userId);
+async function systemPrompt(input: AgentInput, nowMs: number): Promise<string> {
+  const snapshot = await input.store.snapshot(input.userId);
+  const reminders = await input.store.listReminders(input.userId);
   const context: string[] = [];
 
   if (snapshot.todos.length) context.push(`Open todos: ${snapshot.todos.join(' | ')}`);
@@ -292,17 +307,17 @@ function systemPrompt(input: AgentInput, nowMs: number): string {
  * caller can fall back to the command parser.
  */
 export async function runAgent(input: AgentInput, options: AgentOptions = {}): Promise<string | null> {
-  const apiKey = process.env.HCAI_API_KEY;
+  const apiKey = input.ai?.apiKey;
   if (!apiKey) return null;
 
-  const baseUrl = (process.env.HCAI_BASE_URL || 'https://ai.hackclub.com/proxy/v1').replace(/\/$/, '');
-  const model = process.env.HCAI_MODEL || 'qwen/qwen3-32b';
+  const baseUrl = (input.ai?.baseUrl || DEFAULT_BASE_URL).replace(/\/$/, '');
+  const model = input.ai?.model || DEFAULT_MODEL;
   const doFetch = options.fetchImpl ?? fetch;
   const now = typeof options.now === 'number' ? () => options.now as number : (options.now ?? Date.now);
   const nowMs = now();
 
   const messages: ChatMessage[] = [
-    { role: 'system', content: systemPrompt(input, nowMs) },
+    { role: 'system', content: await systemPrompt(input, nowMs) },
     { role: 'user', content: input.text.slice(0, 4000) },
   ];
 
@@ -357,7 +372,7 @@ export async function runAgent(input: AgentInput, options: AgentOptions = {}): P
     messages.push({ role: 'assistant', content: message.content ?? null, tool_calls: toolCalls });
 
     for (const call of toolCalls) {
-      const result = executeTool(call.function.name, call.function.arguments, input, now());
+      const result = await executeTool(call.function.name, call.function.arguments, input, now());
       usedTools++;
       messages.push({ role: 'tool', tool_call_id: call.id, content: result });
     }
