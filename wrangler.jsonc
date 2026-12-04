@@ -10,9 +10,9 @@
   },
   "d1_databases": [
     {
+      // no database_id on purpose: wrangler creates the database on first deploy
       "binding": "DB",
-      "database_name": "macncheese",
-      "database_id": "PASTE_THE_ID_FROM_wrangler_d1_create"
+      "database_name": "macncheese"
     }
   ],
   "observability": {

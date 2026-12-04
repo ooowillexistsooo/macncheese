@@ -39,27 +39,26 @@ timezone Europe/Berlin         help
 
 You need a Cloudflare account (the free plan covers this) and a Slack workspace where you can install apps.
 
-### 1. Create the database
+### 1. Install and log in
 
 ```bash
 npm install
 npx wrangler login
-npx wrangler d1 create macncheese
 ```
 
-Paste the `database_id` it prints into `wrangler.jsonc`, then load the schema:
-
-```bash
-npx wrangler d1 execute macncheese --remote --file=./schema.sql
-```
-
-### 2. Deploy once, so Slack has a URL to verify
+### 2. Deploy
 
 ```bash
 npx wrangler deploy
 ```
 
-It prints the Worker URL, something like `https://macncheese.<your-subdomain>.workers.dev`. Slack checks the request URL the moment you save the app, so deploy before step 4.
+There is no database to create and no id to paste: `wrangler.jsonc` binds D1 by name (`binding: DB`, `database_name: macncheese`) and wrangler creates it during this deploy. It prints the Worker URL, something like `https://macncheese.<your-subdomain>.workers.dev`. Slack checks the request URL the moment you save the app, so deploy before step 4.
+
+Now load the schema into the database wrangler just made:
+
+```bash
+npx wrangler d1 execute macncheese --remote --file=./schema.sql
+```
 
 ### 3. Set the secrets
 
@@ -87,6 +86,17 @@ Without `HCAI_API_KEY` the bot runs the command grammar only.
 4. `npx wrangler secret put SLACK_BOT_TOKEN` and `SLACK_SIGNING_SECRET` with those values, then `npx wrangler deploy` again.
 
 DM the bot, or invite it to a channel and @mention it.
+
+### No terminal? (phone, Chromebook)
+
+All of it is doable in a browser, no `wrangler` login on the device:
+
+1. **Cloudflare dashboard -> Workers & Pages -> Create -> Workers -> Connect to Git**, pick this repo and branch. Build command `npm ci`, deploy command `npx wrangler deploy`. The cron and the D1 binding come from `wrangler.jsonc`.
+2. **Storage & Databases -> D1**: open the `macncheese` database (created by that first deploy) and paste the statements from `schema.sql` into its console, or run them one by one.
+3. **The Worker -> Settings -> Variables and Secrets**: add `SLACK_BOT_TOKEN`, `SLACK_SIGNING_SECRET`, `HCAI_API_KEY` as secrets, then redeploy.
+4. Create the Slack app from `manifest.json` the same way as step 4, using the Worker's `workers.dev` URL.
+
+Every push to the branch redeploys, so editing files on github.com from a phone is enough to change the bot.
 
 ## How it works
 
