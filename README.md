@@ -1,123 +1,138 @@
 # macncheese
 
-A personal helper bot for Slack. DM it (or @mention it in a channel) and it keeps
-todos, notes and reminders for you.
+A personal helper bot for Slack. It lives in your DMs (and answers @mentions), keeps your todos, notes and reminders, and talks like a person because it is an agent: [Hack Club AI](https://ai.hackclub.com) picks the tools, the Worker just runs them.
 
-It runs as an agent on [Hack Club AI](https://ai.hackclub.com): you talk in plain
-English, the model picks the tools, and the tools write to your own JSON store.
-The command grammar is still there underneath, so it keeps working with no key,
-just less flexibly.
-
-No database, no web server. Socket Mode means it runs from your laptop or a
-small box without a public URL.
-
-## What it does
-
-Talk normally:
+Runs entirely on Cloudflare Workers: HTTP events from Slack, one cron trigger for reminders, D1 for storage. No server, no long-lived socket.
 
 ```
-remind me tomorrow at 9am to submit the form
-put oat milk on my list
-what's on my list?
-i finished the essay, mark it done
-note that the spare key is with sam
-what's queued?
-it's 7pm in Berlin, set my timezone to that
+you:  remind me tomorrow at 9am to submit the form
+bot:  set. i'll ping you tomorrow at 9:00 AM.
+
+you:  what's on my list?
+bot:  2 open:
+      • oat milk
+      • renew the domain
 ```
 
-Commands still work:
+## Try it
 
 ```
-todo buy oat milk          add a todo
-todos                      list open todos
-done 2                     tick off todo #2
-clear todos                close everything
-
-note wifi is on the fridge save a note
-notes                      show your notes
-
-remind me in 20m to stretch
+remind me in 20 minutes to stretch
 remind me at 5pm to call mom
-reminders                  what is queued
-
-timezone Europe/Berlin     set your timezone
-help                       the short version
+put oat milk on my list
+what is on my list?
+note that the spare key is with sam
+what did i note about the key?
+timezone Europe/Berlin
 ```
 
-Agent tools: `add_todo`, `list_todos`, `complete_todo`, `clear_todos`,
-`add_note`, `list_notes`, `set_reminder`, `list_reminders`, `set_timezone`,
-`get_time`. Each one is bound to the Slack user who sent the message, so nobody
-can read or edit someone else's list.
+The command grammar still works when the model is unavailable, so the bot never goes fully dead:
 
-Reminders fire to the channel or DM where you set them, checked every 30s.
-Your timezone comes from your Slack profile the first time you talk to it;
-`timezone ...` overrides that. Everything is stored per Slack user, so one
-deployment can serve a few people.
+```
+todo buy oat milk     todos     done 2     clear todos
+note ...              notes
+remind me in 20m to stretch    reminders
+timezone Europe/Berlin         help
+```
 
 ## Setup
 
-1. Create the app: https://api.slack.com/apps → *Create New App* → *From an app
-   manifest* → pick your workspace → paste `manifest.json`.
-2. *Install App* → copy the **Bot User OAuth Token** (`xoxb-...`).
-3. *Basic Information* → *App-Level Tokens* → generate one with the
-   `connections:write` scope → copy it (`xapp-...`). This is what Socket Mode
-   uses.
-4. Run it:
+You need a Cloudflare account (the free plan covers this) and a Slack workspace where you can install apps.
+
+### 1. Create the database
 
 ```bash
-git clone https://github.com/ooowillexistsooo/macncheese.git
-cd macncheese
 npm install
-cp .env.example .env    # paste both tokens
-npm run dev
+npx wrangler login
+npx wrangler d1 create macncheese
 ```
 
-DM the bot, or invite it to a channel and @mention it. `npm start` runs the
-compiled build (`npm run build` first).
-
-### The agent (Hack Club AI)
-
-1. Sign in at https://ai.hackclub.com with your Hack Club account and create a
-   key (`sk-hc-v1-...`).
-2. Put it in `.env` as `HCAI_API_KEY`.
-3. Optional: `HCAI_MODEL` (default `qwen/qwen3-32b`) and `HCAI_BASE_URL`
-   (default `https://ai.hackclub.com/proxy/v1`).
-
-Requests go to `{HCAI_BASE_URL}/chat/completions` with OpenAI-style function
-tools, up to 6 rounds. With a key set, every message except `help` goes to the
-agent first; if the key is missing or the very first call fails, the bot falls
-back to the command grammar so nothing is lost. Replies land under an `on it…`
-placeholder that gets edited in place once the model answers.
-
-## Keeping it running
-
-It has to stay running to deliver reminders. On a laptop that means leaving the
-terminal open; on a server, run it under systemd, `tmux`, or a small always-on
-host. The JSON store lives in `DATA_DIR` (default `./data`), so back that folder
-up if the notes matter.
-
-## Development
+Paste the `database_id` it prints into `wrangler.jsonc`, then load the schema:
 
 ```bash
-npm test          # parser, store, commands and agent tests, no credentials needed
-npm run typecheck
-npm run dev       # tsx watch, restarts on save
+npx wrangler d1 execute macncheese --remote --file=./schema.sql
 ```
 
-The agent tests stub `fetch`, so they exercise the tool loop without a key.
+### 2. Deploy once, so Slack has a URL to verify
 
-Layout:
+```bash
+npx wrangler deploy
+```
 
-| path | what |
+It prints the Worker URL, something like `https://macncheese.<your-subdomain>.workers.dev`. Slack checks the request URL the moment you save the app, so deploy before step 4.
+
+### 3. Set the secrets
+
+```bash
+npx wrangler secret put SLACK_BOT_TOKEN        # xoxb-... from your Slack app
+npx wrangler secret put SLACK_SIGNING_SECRET   # Basic Information -> App Credentials
+npx wrangler secret put HCAI_API_KEY           # sk-hc-v1-... from ai.hackclub.com
+```
+
+Optional vars (plain text, in `wrangler.jsonc` under `vars` or as secrets):
+
+| name | default | what it does |
+| --- | --- | --- |
+| `HCAI_MODEL` | `qwen/qwen3-32b` | any model the HC AI proxy serves |
+| `HCAI_BASE_URL` | `https://ai.hackclub.com/proxy/v1` | OpenAI-compatible endpoint |
+| `FALLBACK_TZ` | `UTC` | timezone for people with none in their Slack profile |
+
+Without `HCAI_API_KEY` the bot runs the command grammar only.
+
+### 4. Create the Slack app
+
+1. Go to https://api.slack.com/apps, **Create New App -> From an app manifest**, pick your workspace, and paste `manifest.json`.
+2. Replace the `request_url` in the manifest with your Worker URL + `/slack/events` before you save.
+3. **Install to Workspace**, then copy the **Bot User OAuth Token** (`xoxb-...`) and the **Signing Secret**.
+4. `npx wrangler secret put SLACK_BOT_TOKEN` and `SLACK_SIGNING_SECRET` with those values, then `npx wrangler deploy` again.
+
+DM the bot, or invite it to a channel and @mention it.
+
+## How it works
+
+| file | job |
 | --- | --- |
-| `src/index.ts` | Bolt app, DM + mention handlers, placeholder replies, startup |
-| `src/agent.ts` | hc ai tool loop, tool schemas, tool executor |
-| `src/parser.ts` | message → intent, including reminder times |
-| `src/commands.ts` | agent-first routing and the deterministic command replies |
-| `src/store.ts` | JSON store for todos, notes, reminders, prefs |
-| `src/reminders.ts` | the 30s delivery loop |
-| `src/time.ts` | timezone-safe wall clock math |
+| `src/worker.ts` | `fetch` for Slack events, `scheduled` for the reminder cron |
+| `src/slack.ts` | signature check, event normalisation |
+| `src/commands.ts` | help text, agent-first routing, command fallback |
+| `src/agent.ts` | HC AI tool-calling loop (10 tools, max 6 rounds) |
+| `src/parser.ts` | command + time grammar (`in 20m`, `tomorrow at 9am`, ISO) |
+| `src/store.ts` | `Store` interface + `MemoryStore` for tests |
+| `src/d1.ts` | `D1Store`, the SQL behind it |
+| `schema.sql` | D1 tables and indexes |
+| `src/reminders.ts` | posts reminders that are due |
 
-Known limits: the command grammar understands three reminder forms, not general
-natural language (the agent covers that); a single process owns the data file,
-so don't run two copies against the same `DATA_DIR`.
+The agent's tools are all bound to the Slack user who wrote the message: `add_todo`, `list_todos`, `complete_todo`, `clear_todos`, `add_note`, `list_notes`, `set_reminder`, `list_reminders`, `set_timezone`, `get_time`. It sees the current local time and a snapshot of your list in its system prompt, so "push that to tomorrow" works without you re-explaining.
+
+**Events.** Slack POSTs to `/slack/events`. Every request is checked against `X-Slack-Signature`, acked with a 200 inside Slack's 3 second window, and the real work runs after the ack via `ctx.waitUntil`. When the model will answer, the bot posts `on it…` first and edits that message into the reply, so a slow round trip never looks like silence.
+
+**Reminders.** A cron trigger (`* * * * *` in `wrangler.jsonc`) runs `deliverDueReminders` once a minute: every unsent reminder whose time has passed gets posted back to the channel it came from, then marked sent. Cloudflare's smallest cron interval is one minute, so reminders land within about 60 seconds. Times are stored in UTC and shown in the user's timezone, taken from their Slack profile on first contact.
+
+**Storage.** One D1 database, four tables: `todos`, `notes`, `reminders`, `prefs`. Reads see their own writes, so `todo x` followed by `todos` is always consistent.
+
+## Local development
+
+```bash
+cp .dev.vars.example .dev.vars   # fill in the Slack + HC AI values
+npx wrangler d1 execute macncheese --local --file=./schema.sql
+npm run dev                      # http://localhost:8787/slack/events
+```
+
+To point real Slack traffic at your laptop, tunnel it (`cloudflared tunnel --url http://localhost:8787`, `ngrok http 8787`) and put the tunnel URL in the app's request URL. Slack only needs the URL to be public, not stable.
+
+Checks:
+
+```bash
+npm test          # vitest, 42 tests
+npm run typecheck # tsc on src and test
+npm run build     # wrangler deploy --dry-run
+```
+
+`test/d1.test.ts` runs the real `D1Store` SQL through `node:sqlite` with a small D1-shaped adapter, so schema mistakes fail in CI instead of production. `test/worker.test.ts` drives `fetch` and `scheduled` the way Slack and cron would, with a stubbed Slack API.
+
+## Limits
+
+- Reminder precision is one minute, not one second.
+- The Slack app uses HTTP events, so the Worker URL has to be public (workers.dev is fine, a custom domain also works).
+- HC AI keys are rate limited per day, so this is comfortable for one person and not for a team.
+- Every deploy keeps working on the free plan; D1 free tier is 5GB, which is a lot of todos.

@@ -1,8 +1,9 @@
 import { runAgent } from './agent';
+import type { AgentInput } from './agent';
 import { parseMessage } from './parser';
+import type { Parsed } from './parser';
 import type { Store } from './store';
 import { formatInZone, isValidTimezone } from './time';
-import type { Parsed } from './parser';
 
 export const HELP = [
   '*macncheese* — your pocket helper. dm me or @mention me.',
@@ -19,43 +20,32 @@ export const HELP = [
   '`timezone Europe/Berlin` · `help`',
 ].join('\n');
 
-export interface HandleInput {
-  text: string;
-  userId: string;
-  channelId: string;
-  timezone: string;
-  store: Store;
-}
+export type HandleInput = AgentInput;
 
-export function defaultTimezone(): string {
-  const fromEnv = process.env.TZ;
-  return fromEnv && isValidTimezone(fromEnv) ? fromEnv : 'UTC';
-}
-
-function todoList(store: Store, userId: string): string {
-  const open = store.listTodos(userId);
+async function todoList(store: Store, userId: string): Promise<string> {
+  const open = await store.listTodos(userId);
   if (!open.length) return 'no open todos. `todo <thing>` adds one.';
   const lines = open.map((todo, i) => `${i + 1}. ${todo.text}`);
   return [`*todos* (${open.length})`, ...lines, '', '`done <number>` to tick one off'].join('\n');
 }
 
-function noteList(store: Store, userId: string): string {
-  const notes = store.listNotes(userId);
+async function noteList(store: Store, userId: string): Promise<string> {
+  const notes = await store.listNotes(userId);
   if (!notes.length) return 'no notes yet. `note <thing>` saves one.';
   const shown = notes.slice(-20).map((note, i) => `${i + 1}. ${note.text}`);
   const header = notes.length > 20 ? `newest 20 of ${notes.length} notes` : `*notes* (${notes.length})`;
   return [header, ...shown].join('\n');
 }
 
-function reminderList(store: Store, userId: string, timezone: string): string {
-  const reminders = store.listReminders(userId);
+async function reminderList(store: Store, userId: string, timezone: string): Promise<string> {
+  const reminders = await store.listReminders(userId);
   if (!reminders.length) return 'nothing queued. `remind me in 20m to <thing>` sets one.';
   const lines = reminders.map((r, i) => `${i + 1}. ${r.text} — ${formatInZone(r.dueAt, timezone)}`);
   return ['*reminders*', ...lines].join('\n');
 }
 
 /** Deterministic path: used when there is no hc ai key, or its very first call fails. */
-function handleParsed(parsed: Parsed, input: HandleInput): string {
+async function handleParsed(parsed: Parsed, input: HandleInput): Promise<string> {
   const { store, userId, timezone } = input;
 
   switch (parsed.kind) {
@@ -63,8 +53,8 @@ function handleParsed(parsed: Parsed, input: HandleInput): string {
       return HELP;
 
     case 'todo.add': {
-      store.addTodo(userId, parsed.text);
-      const count = store.listTodos(userId).length;
+      await store.addTodo(userId, parsed.text);
+      const count = (await store.listTodos(userId)).length;
       return `added to your todos: *${parsed.text}* (${count} open)`;
     }
 
@@ -72,26 +62,26 @@ function handleParsed(parsed: Parsed, input: HandleInput): string {
       return todoList(store, userId);
 
     case 'todo.done': {
-      const todo = store.completeTodo(userId, parsed.index);
+      const todo = await store.completeTodo(userId, parsed.index);
       if (!todo) return `no todo #${parsed.index}. \`todos\` shows the list.`;
-      const left = store.listTodos(userId).length;
+      const left = (await store.listTodos(userId)).length;
       return `done: ~${todo.text}~ · ${left} left`;
     }
 
     case 'todo.clear': {
-      const cleared = store.clearTodos(userId);
+      const cleared = await store.clearTodos(userId);
       return cleared ? `cleared ${cleared} todo${cleared === 1 ? '' : 's'}.` : 'nothing to clear.';
     }
 
     case 'note.add':
-      store.addNote(userId, parsed.text);
+      await store.addNote(userId, parsed.text);
       return `noted: *${parsed.text}*`;
 
     case 'note.list':
       return noteList(store, userId);
 
     case 'remind.add': {
-      store.addReminder(userId, input.channelId, parsed.text, parsed.dueAt);
+      await store.addReminder(userId, input.channelId, parsed.text, parsed.dueAt);
       return `:alarm_clock: i'll remind you to *${parsed.text}* on ${formatInZone(parsed.dueAt, timezone)} (${timezone})`;
     }
 
@@ -100,7 +90,7 @@ function handleParsed(parsed: Parsed, input: HandleInput): string {
 
     case 'timezone': {
       if (!isValidTimezone(parsed.zone)) return "that's not a timezone i recognize. try an IANA name like `America/New_York`.";
-      store.setTimezone(userId, parsed.zone);
+      await store.setTimezone(userId, parsed.zone);
       return `timezone set to *${parsed.zone}*.`;
     }
 
