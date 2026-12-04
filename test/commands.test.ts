@@ -10,7 +10,7 @@ const base = { userId: 'U1', channelId: 'D1', timezone: 'UTC' };
 
 beforeAll(() => {
   store = new Store(mkdtempSync(join(tmpdir(), 'macncheese-cmd-')));
-  delete process.env.ANTHROPIC_API_KEY;
+  delete process.env.HCAI_API_KEY;
 });
 
 describe('handleMessage', () => {

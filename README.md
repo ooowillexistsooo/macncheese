@@ -1,14 +1,31 @@
 # macncheese
 
 A personal helper bot for Slack. DM it (or @mention it in a channel) and it keeps
-todos, notes and reminders for you. Optional: drop in an Anthropic key and
-anything that is not a command gets answered by a model that can see your open
-todos and notes.
+todos, notes and reminders for you.
+
+It runs as an agent on [Hack Club AI](https://ai.hackclub.com): you talk in plain
+English, the model picks the tools, and the tools write to your own JSON store.
+The command grammar is still there underneath, so it keeps working with no key,
+just less flexibly.
 
 No database, no web server. Socket Mode means it runs from your laptop or a
 small box without a public URL.
 
 ## What it does
+
+Talk normally:
+
+```
+remind me tomorrow at 9am to submit the form
+put oat milk on my list
+what's on my list?
+i finished the essay, mark it done
+note that the spare key is with sam
+what's queued?
+it's 7pm in Berlin, set my timezone to that
+```
+
+Commands still work:
 
 ```
 todo buy oat milk          add a todo
@@ -21,12 +38,16 @@ notes                      show your notes
 
 remind me in 20m to stretch
 remind me at 5pm to call mom
-remind me tomorrow at 9am to submit the form
 reminders                  what is queued
 
 timezone Europe/Berlin     set your timezone
 help                       the short version
 ```
+
+Agent tools: `add_todo`, `list_todos`, `complete_todo`, `clear_todos`,
+`add_note`, `list_notes`, `set_reminder`, `list_reminders`, `set_timezone`,
+`get_time`. Each one is bound to the Slack user who sent the message, so nobody
+can read or edit someone else's list.
 
 Reminders fire to the channel or DM where you set them, checked every 30s.
 Your timezone comes from your Slack profile the first time you talk to it;
@@ -54,11 +75,19 @@ npm run dev
 DM the bot, or invite it to a channel and @mention it. `npm start` runs the
 compiled build (`npm run build` first).
 
-### Optional AI fallback
+### The agent (Hack Club AI)
 
-Set `ANTHROPIC_API_KEY` in `.env` (and `AI_MODEL` if you want a different model,
-default `claude-sonnet-4-5`). Without a key, unknown messages get the help text
-instead of a guess.
+1. Sign in at https://ai.hackclub.com with your Hack Club account and create a
+   key (`sk-hc-v1-...`).
+2. Put it in `.env` as `HCAI_API_KEY`.
+3. Optional: `HCAI_MODEL` (default `qwen/qwen3-32b`) and `HCAI_BASE_URL`
+   (default `https://ai.hackclub.com/proxy/v1`).
+
+Requests go to `{HCAI_BASE_URL}/chat/completions` with OpenAI-style function
+tools, up to 6 rounds. With a key set, every message except `help` goes to the
+agent first; if the key is missing or the very first call fails, the bot falls
+back to the command grammar so nothing is lost. Replies land under an `on it…`
+placeholder that gets edited in place once the model answers.
 
 ## Keeping it running
 
@@ -70,23 +99,25 @@ up if the notes matter.
 ## Development
 
 ```bash
-npm test          # parser + store tests, no Slack credentials needed
+npm test          # parser, store, commands and agent tests, no credentials needed
 npm run typecheck
 npm run dev       # tsx watch, restarts on save
 ```
+
+The agent tests stub `fetch`, so they exercise the tool loop without a key.
 
 Layout:
 
 | path | what |
 | --- | --- |
-| `src/index.ts` | Bolt app, DM + mention handlers, startup |
+| `src/index.ts` | Bolt app, DM + mention handlers, placeholder replies, startup |
+| `src/agent.ts` | hc ai tool loop, tool schemas, tool executor |
 | `src/parser.ts` | message → intent, including reminder times |
-| `src/commands.ts` | every reply the bot sends |
+| `src/commands.ts` | agent-first routing and the deterministic command replies |
 | `src/store.ts` | JSON store for todos, notes, reminders, prefs |
 | `src/reminders.ts` | the 30s delivery loop |
 | `src/time.ts` | timezone-safe wall clock math |
-| `src/ai.ts` | optional Anthropic fallback |
 
-Known limits: reminder grammar is the three forms above, not general natural
-language; a single process owns the data file, so don't run two copies against
-the same `DATA_DIR`.
+Known limits: the command grammar understands three reminder forms, not general
+natural language (the agent covers that); a single process owns the data file,
+so don't run two copies against the same `DATA_DIR`.
