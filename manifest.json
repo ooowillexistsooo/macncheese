@@ -1,0 +1,33 @@
+{
+  "display_information": {
+    "name": "macncheese",
+    "description": "Personal helper: todos, notes and reminders in Slack.",
+    "background_color": "#f2b632"
+  },
+  "features": {
+    "bot_user": {
+      "display_name": "macncheese",
+      "always_online": true
+    }
+  },
+  "oauth_config": {
+    "scopes": {
+      "bot": [
+        "app_mentions:read",
+        "chat:write",
+        "im:history",
+        "im:read",
+        "im:write",
+        "users:read"
+      ]
+    }
+  },
+  "settings": {
+    "event_subscriptions": {
+      "bot_events": ["app_mention", "message.im"]
+    },
+    "socket_mode_enabled": true,
+    "org_deploy_enabled": false,
+    "token_rotation_enabled": false
+  }
+}
