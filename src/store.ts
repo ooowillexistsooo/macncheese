@@ -30,6 +30,27 @@ export interface Memory {
   createdAt: number;
 }
 
+/** A poll message. Votes are number reactions on that one message, so no vote rows. */
+export interface Poll {
+  id: number;
+  userId: string;
+  channelId: string;
+  messageTs: string;
+  question: string;
+  options: string[];
+  closed: boolean;
+  createdAt: number;
+}
+
+/** What a new poll needs. The message timestamp comes back from Slack, not the user. */
+export interface NewPoll {
+  userId: string;
+  channelId: string;
+  messageTs: string;
+  question: string;
+  options: string[];
+}
+
 /** How many facts go into the prompt. The rest stay in storage. */
 export const MEMORY_LIMIT = 30;
 
@@ -66,6 +87,13 @@ export interface Store {
   forgetMemory(userId: string, index: number): Promise<Memory | null>;
   clearMemories(userId: string): Promise<number>;
 
+  addPoll(poll: NewPoll): Promise<Poll>;
+  /** Newest first. */
+  listPolls(userId: string, includeClosed?: boolean): Promise<Poll[]>;
+  /** Newest still-open poll in a channel: the one `end poll` closes. */
+  latestOpenPoll(channelId: string): Promise<Poll | null>;
+  closePoll(id: number): Promise<void>;
+
   snapshot(userId: string): Promise<{ todos: string[]; notes: string[]; memories: string[] }>;
 }
 
@@ -75,6 +103,7 @@ export class MemoryStore implements Store {
   private notes: Note[] = [];
   private reminders: Reminder[] = [];
   private memories: Memory[] = [];
+  private polls: Poll[] = [];
   private prefs = new Map<string, string>();
   private seq = 1;
 
@@ -180,5 +209,27 @@ export class MemoryStore implements Store {
     const mine = this.memories.filter((memory) => memory.userId === userId);
     this.memories = this.memories.filter((memory) => memory.userId !== userId);
     return mine.length;
+  }
+
+  async addPoll(input: NewPoll): Promise<Poll> {
+    const poll: Poll = { id: this.seq++, closed: false, createdAt: Date.now(), ...input };
+    this.polls.push(poll);
+    return poll;
+  }
+
+  async listPolls(userId: string, includeClosed = false): Promise<Poll[]> {
+    return this.polls
+      .filter((poll) => poll.userId === userId && (includeClosed || !poll.closed))
+      .sort((a, b) => b.id - a.id);
+  }
+
+  async latestOpenPoll(channelId: string): Promise<Poll | null> {
+    const open = this.polls.filter((poll) => poll.channelId === channelId && !poll.closed);
+    return open[open.length - 1] ?? null;
+  }
+
+  async closePoll(id: number): Promise<void> {
+    const poll = this.polls.find((candidate) => candidate.id === id);
+    if (poll) poll.closed = true;
   }
 }

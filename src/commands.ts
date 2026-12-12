@@ -2,6 +2,7 @@ import { runAgent } from './agent';
 import type { AgentInput } from './agent';
 import { parseMessage } from './parser';
 import type { Parsed } from './parser';
+import { handlePollCommand, parsePollCommand } from './polls';
 import type { Store } from './store';
 import { formatInZone, isValidTimezone } from './time';
 
@@ -12,12 +13,14 @@ export const HELP = [
   '`remind me tomorrow at 9am to submit the form`',
   '`put oat milk on my list` · `what is on my list?`',
   '`note that the spare key is with sam`',
+  '`poll lunch? | pizza | sushi | tacos`',
   '`what do you remember about me?`',
   '',
   'commands still work when the model is asleep:',
   '`todo buy oat milk` · `todos` · `done 2` · `clear todos`',
   '`note ...` · `notes`',
   '`remind me in 20m to stretch` · `reminders`',
+  '`poll <question> | option | option` · `poll results` · `end poll` · `polls`',
   '`remember my essay is due friday` · `memories` · `forget 2`',
   '`timezone Europe/Berlin` · `help`',
 ].join('\n');
@@ -133,6 +136,19 @@ async function handleParsed(parsed: Parsed, input: HandleInput): Promise<string>
 export async function handleMessage(input: HandleInput): Promise<string> {
   const parsed = parseMessage(input.text, Date.now(), input.timezone);
   if (parsed.kind === 'help') return HELP;
+
+  // Poll commands are exact and cheap, so they never wait on the model.
+  const pollCommand = parsePollCommand(input.text);
+  if (pollCommand) {
+    if (!input.slack) return 'polls need the slack side of me, and it is not wired up here.';
+    return handlePollCommand(pollCommand, {
+      store: input.store,
+      slack: input.slack,
+      userId: input.userId,
+      channelId: input.channelId,
+      threadTs: input.threadTs,
+    });
+  }
 
   const agentReply = await runAgent(input);
   if (agentReply) return agentReply;
