@@ -1,7 +1,7 @@
 {
   "display_information": {
     "name": "macncheese",
-    "description": "Personal helper: todos, notes and reminders in Slack.",
+    "description": "Personal helper: todos, notes, reminders and polls in Slack.",
     "background_color": "#f2b632"
   },
   "features": {
@@ -18,6 +18,8 @@
         "im:history",
         "im:read",
         "im:write",
+        "reactions:read",
+        "reactions:write",
         "users:read"
       ]
     }

@@ -2,6 +2,7 @@ import { handleMessage } from './commands';
 import type { HandleInput } from './commands';
 import { D1Store } from './d1';
 import type { D1Like } from './d1';
+import type { PollSlack } from './polls';
 import { deliverDueReminders } from './reminders';
 import { toIncomingMessage, verifySlackSignature } from './slack';
 import type { IncomingMessage, SlackEventPayload } from './slack';
@@ -70,6 +71,45 @@ async function updateMessage(env: Env, channel: string, ts: string, text: string
   await callSlack(env, 'chat.update', { channel, ts, text });
 }
 
+/** `already_reacted` still means the vote option is tappable. */
+async function addReaction(env: Env, channel: string, ts: string, emoji: string): Promise<boolean> {
+  const data = await callSlack(env, 'reactions.add', { channel, timestamp: ts, name: emoji });
+  return data.ok === true || data.error === 'already_reacted';
+}
+
+/** emoji name -> user ids, for one message. */
+async function reactionsFor(env: Env, channel: string, ts: string): Promise<Record<string, string[]>> {
+  const data = await callSlack(env, 'reactions.get', { channel, timestamp: ts, full: true });
+  const message = data.message as { reactions?: { name?: string; users?: string[] }[] } | undefined;
+  const votes: Record<string, string[]> = {};
+  for (const reaction of message?.reactions ?? []) {
+    if (reaction.name) votes[reaction.name] = reaction.users ?? [];
+  }
+  return votes;
+}
+
+let botUser: Promise<string | null> | null = null;
+
+/** Cached for the isolate's life; the bot's own id never changes. */
+function botUserId(env: Env): Promise<string | null> {
+  if (!botUser) {
+    botUser = callSlack(env, 'auth.test', {}).then((data) =>
+      data.ok === true && typeof data.user_id === 'string' ? data.user_id : null,
+    );
+  }
+  return botUser;
+}
+
+function slackPoll(env: Env): PollSlack {
+  return {
+    post: (channelId, text, threadTs) => postMessage(env, channelId, text, threadTs),
+    update: (channelId, ts, text) => updateMessage(env, channelId, ts, text),
+    react: (channelId, ts, emoji) => addReaction(env, channelId, ts, emoji),
+    votes: (channelId, ts) => reactionsFor(env, channelId, ts),
+    botUserId: () => botUserId(env),
+  };
+}
+
 async function profileTimezone(env: Env, userId: string): Promise<string | null> {
   const data = await callSlack(env, 'users.info', { user: userId });
   const user = data.user as { tz?: string } | undefined;
@@ -98,6 +138,8 @@ function buildInput(env: Env, store: D1Store, message: IncomingMessage, timezone
     channelId: message.channelId,
     timezone,
     store,
+    threadTs: message.threadTs,
+    slack: slackPoll(env),
     ai: { apiKey: env.HCAI_API_KEY, model: env.HCAI_MODEL, baseUrl: env.HCAI_BASE_URL },
   };
 }
@@ -118,7 +160,10 @@ async function respond(env: Env, message: IncomingMessage): Promise<void> {
 
   // Slack wants its 200 within 3s and this already ran after the ack, so for
   // slow model calls post a placeholder and edit it into the real answer.
-  const showPlaceholder = Boolean(env.HCAI_API_KEY) && !/^help$/i.test(message.text.trim());
+  // Poll commands are fast and post their own message, so they skip it.
+  const text = message.text.trim();
+  const isPoll = /^(?:poll\b|polls$|(?:end|close)\s+poll$)/i.test(text);
+  const showPlaceholder = Boolean(env.HCAI_API_KEY) && !/^help$/i.test(text) && !isPoll;
   const placeholder = showPlaceholder
     ? await postMessage(env, message.channelId, 'on it…', message.threadTs)
     : null;

@@ -1,5 +1,5 @@
 import { MEMORY_LIMIT } from './store';
-import type { Memory, Note, Reminder, Store, Todo } from './store';
+import type { Memory, NewPoll, Note, Poll, Reminder, Store, Todo } from './store';
 
 /** The slice of the D1 API this store needs. Keeps the package dependency-free. */
 export interface D1Statement {
@@ -44,6 +44,27 @@ interface ReminderRow {
   sent: number;
 }
 
+interface PollRow {
+  id: number;
+  user_id: string;
+  channel_id: string;
+  message_ts: string;
+  question: string;
+  options: string;
+  closed: number;
+  created_at: number;
+}
+
+/** Options are stored as a JSON array, so a poll is still one row. */
+function parseOptions(raw: string): string[] {
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? parsed.filter((option): option is string => typeof option === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
 const toTodo = (row: TodoRow): Todo => ({
   id: row.id,
   userId: row.user_id,
@@ -73,6 +94,17 @@ const toReminder = (row: ReminderRow): Reminder => ({
   text: row.text,
   dueAt: row.due_at,
   sent: row.sent !== 0,
+});
+
+const toPoll = (row: PollRow): Poll => ({
+  id: row.id,
+  userId: row.user_id,
+  channelId: row.channel_id,
+  messageTs: row.message_ts,
+  question: row.question,
+  options: parseOptions(row.options),
+  closed: row.closed !== 0,
+  createdAt: row.created_at,
 });
 
 /** D1-backed store. Schema lives in schema.sql. */
@@ -224,5 +256,44 @@ export class D1Store implements Store {
       .first<{ n: number }>();
     await this.db.prepare('delete from memories where user_id = ?').bind(userId).run();
     return row?.n ?? 0;
+  }
+
+  async addPoll(input: NewPoll): Promise<Poll> {
+    const createdAt = Date.now();
+    const { results } = await this.db
+      .prepare(
+        'insert into polls (user_id, channel_id, message_ts, question, options, closed, created_at) values (?, ?, ?, ?, ?, 0, ?) returning *',
+      )
+      .bind(
+        input.userId,
+        input.channelId,
+        input.messageTs,
+        input.question,
+        JSON.stringify(input.options),
+        createdAt,
+      )
+      .all<PollRow>();
+    const row = results?.[0];
+    return row ? toPoll(row) : { id: 0, closed: false, createdAt, ...input };
+  }
+
+  async listPolls(userId: string, includeClosed = false): Promise<Poll[]> {
+    const sql = includeClosed
+      ? 'select * from polls where user_id = ? order by id desc'
+      : 'select * from polls where user_id = ? and closed = 0 order by id desc';
+    const { results } = await this.db.prepare(sql).bind(userId).all<PollRow>();
+    return (results ?? []).map(toPoll);
+  }
+
+  async latestOpenPoll(channelId: string): Promise<Poll | null> {
+    const row = await this.db
+      .prepare('select * from polls where channel_id = ? and closed = 0 order by id desc limit 1')
+      .bind(channelId)
+      .first<PollRow>();
+    return row ? toPoll(row) : null;
+  }
+
+  async closePoll(id: number): Promise<void> {
+    await this.db.prepare('update polls set closed = 1 where id = ?').bind(id).run();
   }
 }

@@ -1,4 +1,6 @@
 import { parseWhen } from './parser';
+import type { PollSlack } from './polls';
+import { MAX_OPTIONS, MIN_OPTIONS, handlePollCommand, startPoll } from './polls';
 import { MEMORY_LIMIT } from './store';
 import type { Store } from './store';
 import { formatInZone, isValidTimezone } from './time';
@@ -15,6 +17,10 @@ export interface AgentInput {
   channelId: string;
   timezone: string;
   store: Store;
+  /** Thread to answer in, when the message came from a channel @mention. */
+  threadTs?: string;
+  /** The Slack side of polls. Absent in tests and when there is no bot token. */
+  slack?: PollSlack;
   /** Injected by the runtime (Worker env vars, or tests). */
   ai?: AgentConfig;
 }
@@ -203,6 +209,34 @@ const TOOLS = [
       },
     },
   },
+  {
+    type: 'function',
+    function: {
+      name: 'create_poll',
+      description:
+        'Post a reaction poll in this channel: one question and 2 to 9 short options, each voted on with a number reaction. Only when they asked for a poll.',
+      parameters: {
+        type: 'object',
+        properties: {
+          question: { type: 'string', description: 'The question, in their words.' },
+          options: {
+            type: 'array',
+            items: { type: 'string' },
+            description: `Between ${MIN_OPTIONS} and ${MAX_OPTIONS} short answer choices.`,
+          },
+        },
+        required: ['question', 'options'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'poll_results',
+      description: 'Tally the newest still-open poll in this channel and report the vote counts.',
+      parameters: { type: 'object', properties: {} },
+    },
+  },
 ] as const;
 
 function json(value: unknown): string {
@@ -331,6 +365,37 @@ async function executeTool(
         iso: new Date(nowMs).toISOString(),
       });
 
+    case 'create_poll': {
+      const question = textArg(args, 'question');
+      const raw = Array.isArray(args.options) ? args.options : [];
+      const options = raw.map((option) => String(option).trim()).filter(Boolean);
+      if (!question) return json({ ok: false, error: 'question is required' });
+      if (options.length < MIN_OPTIONS) {
+        return json({ ok: false, error: `at least ${MIN_OPTIONS} options are required` });
+      }
+      if (options.length > MAX_OPTIONS) {
+        return json({ ok: false, error: `at most ${MAX_OPTIONS} options fit in one poll` });
+      }
+      if (!input.slack) return json({ ok: false, error: 'polls are not wired up in this runtime' });
+      const posted = await startPoll(question, options, {
+        store,
+        slack: input.slack,
+        userId,
+        channelId,
+        threadTs: input.threadTs,
+      });
+      return json({ ok: true, posted });
+    }
+
+    case 'poll_results': {
+      if (!input.slack) return json({ ok: false, error: 'polls are not wired up in this runtime' });
+      const results = await handlePollCommand(
+        { kind: 'results' },
+        { store, slack: input.slack, userId, channelId },
+      );
+      return json({ ok: true, results });
+    }
+
     default:
       return json({ ok: false, error: `unknown tool ${name}` });
   }
@@ -356,9 +421,10 @@ async function systemPrompt(input: AgentInput, nowMs: number): Promise<string> {
     'You are macncheese, a personal assistant in a Slack DM.',
     'Be terse, warm and concrete. Reply in the language the user wrote in. Keep replies under 120 words, with Slack mrkdwn and no markdown headings or tables.',
     '',
-    'You have tools for their todos, notes, reminders, timezone, and a long-term memory about them.',
+    'You have tools for their todos, notes, reminders, timezone, polls, and a long-term memory about them.',
     '- Anything about their list, notes or reminders: call the read tool first. Never invent items.',
     '- Adding, completing or clearing: call the write tool, then confirm in one line.',
+    '- Polls: only when they ask for one, call create_poll with their question and 2 to 9 short options. People vote by tapping a number reaction, so do not promise single-choice voting. poll_results tallies the newest open poll in this channel.',
     '- Time phrases: resolve them against the current time below, then pass the phrase through to set_reminder (it understands "in 20m", "at 5pm", "tomorrow at 9am" and ISO stamps).',
     '- If a time is ambiguous or in the past, ask one short question instead of guessing.',
     '- Never say you did something unless you called the tool.',
